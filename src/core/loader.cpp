@@ -429,12 +429,14 @@ struct Loader::Impl {
         auto it = files.find(key);
         if (it == files.end()) {
             FileHandle f;
+            // MEASUREMENT PATCH (buffered-load test): the unbuffered handle is not opened, so
+            // every read of the start's pass goes through the file cache via the buffered one.
             if (file.fd >= 0) {
-                f.direct = platform::open_unbuffered(file.fd);
+                f.direct = -1;
                 f.buffered = file.fd;
                 f.owns_buffered = false;
             } else {
-                f.direct = platform::open_unbuffered(file.path);
+                f.direct = -1;
                 f.buffered = platform::open_fd_utf8(file.path);
             }
             if (f.direct < 0 && f.buffered < 0) {
