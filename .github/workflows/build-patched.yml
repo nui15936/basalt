@@ -1,11 +1,14 @@
 name: build-patched
 
 # Build a patched branch (or any ref) for Windows x64 / sm_120 and keep the
-# result as a workflow artifact. Mirrors the windows-x64 row of upstream's
-# release.yml, with BASALT_MODELS=qwen4exp to match the production build.
-# One deviation: the toolchain action is overlaid from the fork's main,
+# full release archive as a workflow artifact. Mirrors the windows-x64 row
+# of the upstream release workflow, with BASALT_MODELS=qwen4exp to match
+# the production build. The archive is packaged by the upstream
+# tools/package_release.py with a -buffered tag suffix, so it has the same
+# layout as the official archive and is never confused with it.
+# One more deviation: the toolchain action is overlaid from the fork main,
 # because release tags before the fix carry a toolchain whose ccache step
-# fails on GitHub's Windows runners (Git Bash has no unzip there); main's
+# fails on GitHub Windows runners (Git Bash has no unzip there); the main
 # action installs ccache without it.
 on:
   workflow_dispatch:
@@ -62,10 +65,12 @@ jobs:
       - name: Build
         run: cmake --build build -j "$(nproc)"
 
-      - name: Collect executables
+      - name: Package
         run: |
-          mkdir -p dist
-          find build -name "*.exe" -exec cp {} dist/ \;
+          ver="${{ inputs.ref }}"
+          ver="${ver#patch/buffered-load-}"
+          ver="${ver#v}"
+          python tools/package_release.py --tag "v${ver}-buffered" --platform windows-x64 --out dist
           ls -l dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
