@@ -1,0 +1,68 @@
+name: build-patched
+
+# Build a patched branch (or any ref) for Windows x64 / sm_120 and keep the
+# result as a workflow artifact. Mirrors the windows-x64 row of upstream's
+# release.yml, with BASALT_MODELS=qwen4exp to match the production build.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ref to build (branch, tag or SHA)"
+        required: true
+        default: "patch/buffered-load-0.7.2"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CUDA_VERSION: "13.0.2"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/toolchain
+        with:
+          cuda-version: ${{ env.CUDA_VERSION }}
+          cache-key: windows-2022
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=OFF
+          -DBASALT_MODELS=qwen4exp
+          -DCMAKE_CUDA_ARCHITECTURES=120
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Collect executables
+        run: |
+          mkdir -p dist
+          find build -name "*.exe" -exec cp {} dist/ \;
+          ls -l dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: basalt-windows-x64-patched
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
