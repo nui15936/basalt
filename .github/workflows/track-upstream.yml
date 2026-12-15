@@ -1,0 +1,71 @@
+name: track-upstream
+
+# Daily check: if upstream published a release tag that has no patched branch
+# yet, cut patch/buffered-load-<version> from the tag, cherry-pick the
+# buffered-load patch onto it, push the branch, and dispatch a Windows build.
+# If the patch no longer applies (upstream rewrote that loader block), the
+# cherry-pick is aborted and this run fails, so the failure notification
+# reaches the repo owner instead of a half-applied branch being pushed.
+on:
+  schedule:
+    - cron: "0 19 * * *" # 04:00 JST
+  workflow_dispatch:
+
+permissions:
+  contents: write # push the new patch branch
+  actions: write # dispatch build-patched
+
+env:
+  PATCH_COMMIT: "72cea8d2bb49245d08e04911122ec03e925fb8f4"
+  PATCH_SOURCE_BRANCH: "patch/buffered-load"
+  UPSTREAM_URL: "https://github.com/jesdga95/basalt.git"
+
+jobs:
+  track:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Find newest upstream release tag
+        id: find
+        run: |
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch upstream --tags --quiet
+          git fetch origin "$PATCH_SOURCE_BRANCH" --quiet
+          latest="$(git tag -l 'v*' --sort=-v:refname | head -n 1)"
+          if [ -z "$latest" ]; then
+            echo "::error::no upstream tags found"
+            exit 1
+          fi
+          echo "tag=$latest" >> "$GITHUB_OUTPUT"
+          branch="patch/buffered-load-${latest#v}"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "tracked=true" >> "$GITHUB_OUTPUT"
+            echo "$latest is already tracked as $branch"
+          else
+            echo "tracked=false" >> "$GITHUB_OUTPUT"
+            echo "$latest is new; will create $branch"
+          fi
+
+      - name: Create patched branch
+        if: steps.find.outputs.tracked == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${{ steps.find.outputs.branch }}" "${{ steps.find.outputs.tag }}"
+          if ! git cherry-pick "$PATCH_COMMIT"; then
+            git cherry-pick --abort
+            echo "::error::buffered-load patch conflicts with ${{ steps.find.outputs.tag }}; manual refit needed, no branch pushed"
+            exit 1
+          fi
+          git push origin "${{ steps.find.outputs.branch }}"
+
+      - name: Dispatch build
+        if: steps.find.outputs.tracked == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-patched.yml --ref main -f ref="${{ steps.find.outputs.branch }}"
