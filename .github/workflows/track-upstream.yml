@@ -1,11 +1,16 @@
 name: track-upstream
 
-# Daily check: if upstream published a release tag that has no patched branch
-# yet, cut patch/buffered-load-<version> from the tag, cherry-pick the
-# buffered-load patch onto it, push the branch, and dispatch a Windows build.
-# If the patch no longer applies (upstream rewrote that loader block), the
-# cherry-pick is aborted and this run fails, so the failure notification
-# reaches the repo owner instead of a half-applied branch being pushed.
+# Daily check with a defect-avoidance delay: adopt the newest upstream
+# release only once it has gone 24 hours without a successor (a hotfix
+# within that window moves adoption to the hotfix instead). With one check
+# a day, adoption lands 24-48 hours after publication. Adopting means:
+# cut patch/buffered-load-<version> from the release tag, cherry-pick the
+# buffered-load patch onto it, push the branch, and dispatch a Windows
+# build. If the patch no longer applies (upstream rewrote that loader
+# block), the cherry-pick is aborted and this run fails, so the failure
+# notification reaches the repo owner instead of a half-applied branch
+# being pushed. Production adoption is a separate manual decision; this
+# pipeline only prepares builds.
 on:
   schedule:
     - cron: "0 19 * * *" # 04:00 JST
@@ -19,6 +24,8 @@ env:
   PATCH_COMMIT: "72cea8d2bb49245d08e04911122ec03e925fb8f4"
   PATCH_SOURCE_BRANCH: "patch/buffered-load"
   UPSTREAM_URL: "https://github.com/jesdga95/basalt.git"
+  UPSTREAM_REPO: "jesdga95/basalt"
+  MIN_AGE_HOURS: "24"
 
 jobs:
   track:
@@ -29,26 +36,33 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Find newest upstream release tag
+      - name: Find newest upstream release and apply the delay rule
         id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git remote add upstream "$UPSTREAM_URL"
           git fetch upstream --tags --quiet
           git fetch origin "$PATCH_SOURCE_BRANCH" --quiet
-          latest="$(git tag -l 'v*' --sort=-v:refname | head -n 1)"
-          if [ -z "$latest" ]; then
-            echo "::error::no upstream tags found"
+          read -r latest published <<< "$(gh api "repos/$UPSTREAM_REPO/releases" --jq '[.[] | select(.draft == false and .prerelease == false)] | sort_by(.published_at) | last | "\(.tag_name) \(.published_at)"')"
+          if [ -z "$latest" ] || [ "$latest" = "null" ]; then
+            echo "::error::no upstream releases found"
             exit 1
           fi
+          age_h=$(( ($(date -u +%s) - $(date -u -d "$published" +%s)) / 3600 ))
+          echo "newest release: $latest (published $published, ${age_h}h ago)"
           echo "tag=$latest" >> "$GITHUB_OUTPUT"
           branch="patch/buffered-load-${latest#v}"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
             echo "tracked=true" >> "$GITHUB_OUTPUT"
             echo "$latest is already tracked as $branch"
+          elif [ "$age_h" -lt "$MIN_AGE_HOURS" ]; then
+            echo "tracked=true" >> "$GITHUB_OUTPUT"
+            echo "$latest is only ${age_h}h old; waiting for the ${MIN_AGE_HOURS}h no-successor window"
           else
             echo "tracked=false" >> "$GITHUB_OUTPUT"
-            echo "$latest is new; will create $branch"
+            echo "$latest has been newest for ${age_h}h; will create $branch"
           fi
 
       - name: Create patched branch
