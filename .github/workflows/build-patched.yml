@@ -3,6 +3,10 @@ name: build-patched
 # Build a patched branch (or any ref) for Windows x64 / sm_120 and keep the
 # result as a workflow artifact. Mirrors the windows-x64 row of upstream's
 # release.yml, with BASALT_MODELS=qwen4exp to match the production build.
+# One deviation: the toolchain action is overlaid from the fork's main,
+# because release tags before the fix carry a toolchain whose ccache step
+# fails on GitHub's Windows runners (Git Bash has no unzip there); main's
+# action installs ccache without it.
 on:
   workflow_dispatch:
     inputs:
@@ -29,7 +33,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.ref }}
-          persist-credentials: false
+
+      - name: Overlay the main toolchain action
+        run: |
+          git fetch origin main
+          git checkout FETCH_HEAD -- .github/actions/toolchain
 
       - uses: ./.github/actions/toolchain
         with:
